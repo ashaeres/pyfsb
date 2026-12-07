@@ -130,7 +130,7 @@ class FSB():
                 w_fsb_linterm=None,
                 nmtbin = None,
                 ells_per_bin=10, # only used if nmtbin is None
-                niter=3, moi=False): # , rmask=None
+                niter=3, moi=False): 
 
         self.niter = niter
 
@@ -172,7 +172,7 @@ class FSB():
             self.mask1 = mask1
         fmask1 = nmt.NmtField(mask1, None, spin=0, lmax_mask=self.lmax, lmax=self.lmax)
         self.rmask = self.mask1 > 0 # binary version of mask1
-        frmask = nmt.NmtField(self.rmask, None, spin=0, lmax_mask=self.lmax, lmax=self.lmax)
+        # frmask = nmt.NmtField(self.rmask, None, spin=0, lmax_mask=self.lmax, lmax=self.lmax)
 
         if map2 is None:
             self.map2 = map1
@@ -201,14 +201,16 @@ class FSB():
 
         # workspaces and fsky
         if w_fsb is None:
-            self.w_fsb = nmt.NmtWorkspace(frmask, fmask2, self.bb)
+            # self.w_fsb = nmt.NmtWorkspace(frmask, fmask2, self.bb)
+            self.w_fsb = nmt.NmtWorkspace(fmask1, fmask2, self.bb)
         else:
             self.w_fsb = w_fsb
         self.fsky_fsb = np.mean(self.rmask*self.mask2)
 
         if w_fsb_pure is None:
             if self.twofields:
-                self.w_fsb_pure = nmt.NmtWorkspace(frmask, fmask1, self.bb)
+                # self.w_fsb_pure = nmt.NmtWorkspace(frmask, fmask1, self.bb)
+                self.w_fsb_pure = nmt.NmtWorkspace(fmask1, fmask1, self.bb)
             else:
                 self.w_fsb_pure = self.w_fsb
         else:
@@ -223,11 +225,11 @@ class FSB():
         self.fsky_cls_rr = np.mean(self.rmask*self.rmask)
 
         # fields
-        self.field1 = nmt.NmtField(self.mask1, [self.map1], masked_on_input=moi, n_iter=self.niter, lmax_mask=self.lmax, lmax=self.lmax) # TODO: check what moi does for non-bin masks
+        self.field1 = nmt.NmtField(self.mask1, [self.map1], masked_on_input=moi, n_iter=self.niter, lmax_mask=self.lmax, lmax=self.lmax) 
         if map2 is None:
             self.field2 = self.field1
         else:
-            self.field2 = nmt.NmtField(self.mask2, [self.map2], masked_on_input=moi, n_iter=self.niter, lmax_mask=self.lmax, lmax=self.lmax) # TODO: check what moi does for non-bin masks
+            self.field2 = nmt.NmtField(self.mask2, [self.map2], masked_on_input=moi, n_iter=self.niter, lmax_mask=self.lmax, lmax=self.lmax) 
 
         # self.cls_1F1Bx2 = None # TODO: make default usage with self.filters and self.binfilters
         self._genfsbs = {}
@@ -271,18 +273,20 @@ class FSB():
 
     @cached_property
     def fsb_binned_121(self): # 121
+        # overlap binary mask to remove ringing
+        rmask_12 = (self.mask1*self.mask2)>0
         # cross multiply maps first
         mp_filt_x = np.array([
-            hp.alm2map(hp.almxfl(self.field1.alm.squeeze(), fl), self.nside, lmax=self.lmax)*hp.alm2map(hp.almxfl(self.field2.alm.squeeze(), fl), self.nside, lmax=self.lmax) 
+            hp.alm2map(hp.almxfl(self.field1.alm.squeeze(), fl), self.nside, lmax=self.lmax)*hp.alm2map(hp.almxfl(self.field2.alm.squeeze(), fl)*rmask_12, self.nside, lmax=self.lmax) 
             for fl in self.filters
-            ])  
-        # overlap binary mask
-        rmask_12 = (self.mask1*self.mask2)>0
-        f1x2 = np.array([nmt.NmtField(rmask_12, [m], masked_on_input=False, n_iter=self.niter, lmax_mask=self.lmax, lmax=self.lmax) for m in mp_filt_x])
+            ])
+        # f1x2 = np.array([nmt.NmtField(rmask_12, [m], masked_on_input=False, n_iter=self.niter, lmax_mask=self.lmax, lmax=self.lmax) for m in mp_filt_x])
+        effective_mask = self.mask1*(self.mask2>0) # FIXME: not sure about this... if mask1==mask2 we get mask1**2, which is incorrect (?) hence binarize mask2
+        f1x2 = np.array([nmt.NmtField(effective_mask, [m], masked_on_input=False, n_iter=self.niter, lmax_mask=self.lmax, lmax=self.lmax) for m in mp_filt_x])
         # you now need to decouple it: the workspace is for rmask(overlap), mask1 (mei you thus far, unless provided)
         if self.w_fsb_linterm is None:
             # rmask(overlap), mask1
-            frmask_12 = nmt.NmtField(rmask_12, None, spin=0, lmax_mask=self.lmax, lmax=self.lmax)
+            frmask_12 = nmt.NmtField(effective_mask, None, spin=0, lmax_mask=self.lmax, lmax=self.lmax)
             self.w_fsb_linterm = nmt.NmtWorkspace(frmask_12, self.field1, self.bb)
         return self.get_cls_field(f1x2, field2=np.array([self.field1]), wksp=self.w_fsb_linterm)
     
@@ -348,13 +352,14 @@ class FSB():
 
         # alm1 = hp.map2alm(self.map1, iter=self.niter)
         
-        mp_filt_sq = np.array([hp.alm2map(hp.almxfl(self.field1.alm.squeeze(), fl), self.nside, lmax=self.lmax)**2 for fl in self.filters])  
+        mp_filt_sq = np.array([hp.alm2map(hp.almxfl(self.field1.alm.squeeze(), fl), self.nside, lmax=self.lmax)**2*self.rmask for fl in self.filters])  
 
         # # FIXME: sara's fix (potentially affects covariance)
         # # print(np.mean(mp_filt_sq, axis=1))
         # mp_filt_sq = np.array([(mp_filt_sq[i]-np.average(mp_filt_sq[i], weights=self.rmask))*self.rmask for i in range(len(mp_filt_sq))]) 
         
-        f1sq = [nmt.NmtField(self.rmask, [m], masked_on_input=False, n_iter=self.niter, lmax_mask=self.lmax, lmax=self.lmax) for m in mp_filt_sq] 
+        # f1sq = [nmt.NmtField(self.rmask, [m], masked_on_input=False, n_iter=self.niter, lmax_mask=self.lmax, lmax=self.lmax) for m in mp_filt_sq] 
+        f1sq = [nmt.NmtField(self.mask1, [m], masked_on_input=False, n_iter=self.niter, lmax_mask=self.lmax, lmax=self.lmax) for m in mp_filt_sq] 
         
         return np.array(f1sq)
     
@@ -820,8 +825,8 @@ class FSB():
 
         localfsky = np.mean(m1.mask * m2.mask * m3.mask) # TODO: hopefully correct?
 
-        maps_F = np.array([hp.alm2map(hp.almxfl(m1.alm[0], fl), self.nside)*m1.mask for fl in filters1])
-        maps_B = np.array([hp.alm2map(hp.almxfl(m2.alm[0], bl), self.nside)*m2.mask for bl in filters2])
+        maps_F = np.array([hp.alm2map(hp.almxfl(m1.alm[0], fl), self.nside)*(m1.mask>0) for fl in filters1])
+        maps_B = np.array([hp.alm2map(hp.almxfl(m2.alm[0], bl), self.nside)*(m2.mask>0) for bl in filters2])
 
         genfsb = np.zeros((len(filters1), len(filters2), len(filters1[0])))
 
